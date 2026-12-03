@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { NUPURE_CHEMICAL_CHART_PDF_URL } from '@/lib/nupure-scope';
 
@@ -27,6 +27,17 @@ interface StocktakeLog {
   created_at: string;
 }
 
+interface StocktakeDraft {
+  stocktakeDate: string;
+  conductedBy: string;
+  urgency: string;
+  recipientEmails: string;
+  notes: string;
+  countsById: Record<string, { par_level: number; current_stock: number; order_qty: number }>;
+}
+
+const DRAFT_STORAGE_KEY = 'nupure_stocktake_draft_v1';
+
 export default function StocktakePage() {
   const [items, setItems] = useState<StocktakeItem[]>([]);
   const [logs, setLogs] = useState<StocktakeLog[]>([]);
@@ -39,7 +50,11 @@ export default function StocktakePage() {
   const [recipientEmails, setRecipientEmails] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [resendingLogId, setResendingLogId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string; orderId?: string } | null>(null);
+
+  const recipientsInitializedRef = useRef<boolean>(false);
+  const draftHydratedRef = useRef<boolean>(false);
 
   // Add custom item state
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
@@ -52,24 +67,98 @@ export default function StocktakePage() {
     setLoading(true);
     try {
       const res = await fetch('/api/stocktake');
-      const json = await res.json();
-      const loadedItems: StocktakeItem[] = (json.items ?? []).map((i: StocktakeItem) => ({
-        ...i,
-        order_qty: Math.max(0, Number(i.par_level) - Number(i.current_stock)),
-      }));
+      const json = (await res.json()) as {
+        items?: StocktakeItem[];
+        logs?: StocktakeLog[];
+        defaultRecipients?: string[];
+      };
+
+      let savedDraft: StocktakeDraft | null = null;
+      if (!draftHydratedRef.current && typeof window !== 'undefined') {
+        try {
+          const rawDraft = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+          if (rawDraft) {
+            savedDraft = JSON.parse(rawDraft) as StocktakeDraft;
+          }
+        } catch {
+          savedDraft = null;
+        }
+      }
+
+      const loadedItems: StocktakeItem[] = (json.items ?? []).map((i: StocktakeItem) => {
+        const draftCounts = savedDraft?.countsById?.[i.id];
+        if (draftCounts) {
+          return {
+            ...i,
+            par_level: Number(draftCounts.par_level),
+            current_stock: Number(draftCounts.current_stock),
+            order_qty: Number(draftCounts.order_qty),
+          };
+        }
+        return {
+          ...i,
+          order_qty: Math.max(0, Number(i.par_level) - Number(i.current_stock)),
+        };
+      });
+
       setItems(loadedItems);
       setLogs(json.logs ?? []);
-      if (Array.isArray(json.defaultRecipients) && json.defaultRecipients.length > 0 && !recipientEmails) {
+
+      if (!draftHydratedRef.current && savedDraft) {
+        if (savedDraft.stocktakeDate) setStocktakeDate(savedDraft.stocktakeDate);
+        if (savedDraft.conductedBy) setConductedBy(savedDraft.conductedBy);
+        if (savedDraft.urgency) setUrgency(savedDraft.urgency);
+        if (savedDraft.notes) setNotes(savedDraft.notes);
+        if (savedDraft.recipientEmails) {
+          setRecipientEmails(savedDraft.recipientEmails);
+          recipientsInitializedRef.current = true;
+        }
+      }
+
+      if (
+        !recipientsInitializedRef.current &&
+        Array.isArray(json.defaultRecipients) &&
+        json.defaultRecipients.length > 0
+      ) {
+        recipientsInitializedRef.current = true;
         setRecipientEmails(json.defaultRecipients.join(', '));
       }
+
+      draftHydratedRef.current = true;
     } finally {
       setLoading(false);
     }
-  }, [recipientEmails]);
+  }, []);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  // Persist in-progress stocktake draft locally so counts survive tablet sleep or accidental reload
+  useEffect(() => {
+    if (!draftHydratedRef.current || items.length === 0 || typeof window === 'undefined') return;
+    try {
+      const countsById: StocktakeDraft['countsById'] = {};
+      for (const item of items) {
+        countsById[item.id] = {
+          par_level: item.par_level,
+          current_stock: item.current_stock,
+          order_qty: item.order_qty,
+        };
+      }
+      const draft: StocktakeDraft = {
+        stocktakeDate,
+        conductedBy,
+        urgency,
+        recipientEmails,
+        notes,
+        countsById,
+      };
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [items, stocktakeDate, conductedBy, urgency, recipientEmails, notes]);
 
   const handleStockChange = (id: string, field: 'current_stock' | 'par_level' | 'order_qty', val: number) => {
     setItems(prev =>
@@ -123,19 +212,41 @@ export default function StocktakePage() {
           items,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to submit stocktake order');
+      const json = (await res.json()) as {
+        data?: { id: string; order_number: string; email_sent: boolean };
+        recipientsNotified?: string[];
+        emailError?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !json.data) {
+        throw new Error(json.error || 'Failed to submit stocktake order');
+      }
+
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+      }
 
       await loadData();
-      setToast({
-        type: 'success',
-        text: `Stocktake Order ${json.data.order_number} recorded${
-          json.data.email_sent
-            ? ` and emailed to ${json.recipientsNotified.join(', ')}!`
-            : '!'
-        }`,
-        orderId: json.data.id,
-      });
+
+      if (json.data.email_sent) {
+        setToast({
+          type: 'success',
+          text: `Stocktake Order ${json.data.order_number} recorded and emailed to ${(json.recipientsNotified || []).join(', ')}!`,
+          orderId: json.data.id,
+        });
+      } else {
+        setToast({
+          type: 'error',
+          text: `Stocktake Order ${json.data.order_number} was saved in the portal, but the email failed to send${
+            json.emailError ? ` (${json.emailError})` : ''
+          }. You can retry from Order History.`,
+          orderId: json.data.id,
+        });
+      }
     } catch (err) {
       setToast({
         type: 'error',
@@ -143,6 +254,51 @@ export default function StocktakePage() {
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendOrderEmail = async (logId: string, orderNumber: string) => {
+    setResendingLogId(logId);
+    setToast(null);
+    try {
+      const res = await fetch('/api/stocktake', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'resend_email',
+          log_id: logId,
+        }),
+      });
+      const json = (await res.json()) as {
+        emailSent?: boolean;
+        emailError?: string | null;
+        recipientsNotified?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || 'Failed to resend stocktake email');
+      }
+      await loadData();
+      if (json.emailSent) {
+        setToast({
+          type: 'success',
+          text: `✓ Order ${orderNumber} emailed to ${(json.recipientsNotified || []).join(', ')}!`,
+          orderId: logId,
+        });
+      } else {
+        setToast({
+          type: 'error',
+          text: `Email send failed for ${orderNumber}${json.emailError ? `: ${json.emailError}` : ''}`,
+          orderId: logId,
+        });
+      }
+    } catch (err) {
+      setToast({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error resending email',
+      });
+    } finally {
+      setResendingLogId(null);
     }
   };
 
@@ -330,6 +486,8 @@ export default function StocktakePage() {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
           }}
         >
           <span>{toast.text}</span>
@@ -337,7 +495,7 @@ export default function StocktakePage() {
             <Link
               href={`/stocktake/${toast.orderId}`}
               style={{
-                background: '#15803d',
+                background: toast.type === 'success' ? '#15803d' : '#0f3460',
                 color: '#ffffff',
                 padding: '6px 14px',
                 borderRadius: 6,
@@ -416,7 +574,7 @@ export default function StocktakePage() {
                 type="text"
                 value={recipientEmails}
                 onChange={e => setRecipientEmails(e.target.value)}
-                placeholder="purchasing@nupure.com.au, admin@mjhygiene.com.au"
+                placeholder="chris@mjhygiene.com.au"
                 style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 14 }}
               />
             </div>
@@ -607,7 +765,7 @@ export default function StocktakePage() {
                 <th style={{ padding: '12px 16px' }}>Urgency</th>
                 <th style={{ padding: '12px 16px' }}>Items Ordered</th>
                 <th style={{ padding: '12px 16px' }}>Email Status</th>
-                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Order Sheet</th>
+                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -634,20 +792,39 @@ export default function StocktakePage() {
                           borderRadius: 999,
                           fontSize: 11,
                           fontWeight: 800,
-                          background: log.email_sent ? '#dcfce7' : '#f1f5f9',
-                          color: log.email_sent ? '#15803d' : '#475569',
+                          background: log.email_sent ? '#dcfce7' : '#fef2f2',
+                          color: log.email_sent ? '#15803d' : '#dc2626',
                         }}
                       >
-                        {log.email_sent ? 'EMAILED ✓' : 'LOGGED'}
+                        {log.email_sent ? 'EMAILED ✓' : 'NOT EMAILED'}
                       </span>
                     </td>
                     <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                      <Link
-                        href={`/stocktake/${log.id}`}
-                        style={{ color: '#0284c7', fontWeight: 700, textDecoration: 'none' }}
-                      >
-                        View / Print →
-                      </Link>
+                      <div style={{ display: 'inline-flex', gap: 10, alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          disabled={resendingLogId === log.id}
+                          onClick={() => void handleResendOrderEmail(log.id, log.order_number)}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: 6,
+                            border: '1px solid #cbd5e1',
+                            background: '#ffffff',
+                            color: '#0f3460',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: resendingLogId === log.id ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          {resendingLogId === log.id ? 'Sending...' : '✉️ Resend Email'}
+                        </button>
+                        <Link
+                          href={`/stocktake/${log.id}`}
+                          style={{ color: '#0284c7', fontWeight: 700, textDecoration: 'none' }}
+                        >
+                          View / Print →
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))

@@ -5,6 +5,17 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { sendStocktakeOrderEmail } from '@/lib/email';
 
+interface StocktakeOrderItemPayload {
+  id: string;
+  category: string;
+  item_name: string;
+  product_code?: string;
+  unit: string;
+  par_level: number;
+  current_stock: number;
+  order_qty: number;
+}
+
 export async function GET() {
   try {
     const admin = createAdminClient();
@@ -50,14 +61,33 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorised' }, { status: 401 });
+    let sessionEmail: string | undefined;
+    try {
+      const supabase = await createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      sessionEmail = user?.email ?? undefined;
+    } catch {
+      // Do not fail tablet submissions if the 1-hour JWT cookie expired mid-shift
     }
 
-    const body = await request.json();
+    const body = (await request.json()) as {
+      action?: string;
+      log_id?: string;
+      category?: string;
+      item_name?: string;
+      product_code?: string;
+      unit?: string;
+      par_level?: number;
+      current_stock?: number;
+      stocktake_date?: string;
+      conducted_by?: string;
+      urgency?: string;
+      notes?: string;
+      recipient_emails?: string[] | string;
+      items?: StocktakeOrderItemPayload[];
+    };
     const admin = createAdminClient();
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://nupure.tmservices.cloud';
 
     if (body.action === 'add_item') {
       const { data: item, error } = await admin
@@ -79,21 +109,83 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ data: item }, { status: 201 });
     }
 
+    if (body.action === 'resend_email') {
+      if (!body.log_id) {
+        return NextResponse.json({ error: 'log_id is required to resend stocktake email' }, { status: 400 });
+      }
+      const { data: log, error: fetchErr } = await admin
+        .from('nupure_stocktake_logs')
+        .select('*')
+        .eq('id', body.log_id)
+        .single();
+
+      if (fetchErr || !log) {
+        return NextResponse.json({ error: fetchErr?.message || 'Stocktake order not found' }, { status: 404 });
+      }
+
+      const { data: emailSetting } = await admin
+        .from('nupure_email_settings')
+        .select('recipients')
+        .eq('report_type', 'stocktake-order')
+        .maybeSingle();
+
+      const configuredEmails: string[] = Array.isArray(emailSetting?.recipients)
+        ? (emailSetting.recipients as Array<{ email?: string } | string>)
+            .map(r => (typeof r === 'string' ? r : r.email || ''))
+            .filter(Boolean)
+        : [];
+
+      const rowRecipients: string[] = Array.isArray(log.recipient_emails)
+        ? (log.recipient_emails as string[]).map(e => String(e).trim()).filter(Boolean)
+        : [];
+
+      const resolvedRecipients =
+        rowRecipients.length > 0
+          ? rowRecipients
+          : configuredEmails.length > 0
+            ? configuredEmails
+            : ['chris@mjhygiene.com.au'];
+
+      const reportUrl = `${siteUrl}/stocktake/${log.id}`;
+      const logItems: StocktakeOrderItemPayload[] = Array.isArray(log.items)
+        ? (log.items as StocktakeOrderItemPayload[])
+        : [];
+
+      const emailRes = await sendStocktakeOrderEmail(resolvedRecipients, {
+        orderNumber: String(log.order_number),
+        stocktakeDate: String(log.stocktake_date),
+        conductedBy: String(log.conducted_by || 'MJ Hygiene Site Team'),
+        urgency: String(log.urgency || 'Standard Weekly Order'),
+        notes: log.notes ? String(log.notes) : '',
+        items: logItems,
+        reportUrl,
+      });
+
+      if (emailRes.success) {
+        await admin
+          .from('nupure_stocktake_logs')
+          .update({
+            email_sent: true,
+            email_sent_at: new Date().toISOString(),
+            recipient_emails: resolvedRecipients,
+          })
+          .eq('id', log.id);
+      }
+
+      return NextResponse.json({
+        data: { ...log, email_sent: emailRes.success, recipient_emails: resolvedRecipients },
+        emailSent: emailRes.success,
+        emailError: emailRes.error ?? null,
+        recipientsNotified: resolvedRecipients,
+      });
+    }
+
     // Submit Stocktake Check & Consumable Order
     const stocktakeDate: string = body.stocktake_date || new Date().toISOString().slice(0, 10);
-    const conductedBy: string = body.conducted_by || user.email || 'MJ Hygiene Supervisor';
+    const conductedBy: string = body.conducted_by || sessionEmail || 'MJ Hygiene Site Team';
     const urgency: string = body.urgency || 'Standard Weekly Order';
     const notes: string = body.notes || '';
-    const items: Array<{
-      id: string;
-      category: string;
-      item_name: string;
-      product_code?: string;
-      unit: string;
-      par_level: number;
-      current_stock: number;
-      order_qty: number;
-    }> = Array.isArray(body.items) ? body.items : [];
+    const items: StocktakeOrderItemPayload[] = Array.isArray(body.items) ? body.items : [];
 
     // Update current_stock and par_level on each item in nupure_stocktake_items
     for (const item of items) {
@@ -128,7 +220,8 @@ export async function POST(request: NextRequest) {
           .filter(Boolean)
       : [];
 
-    const allRecipients = [...new Set([...inputEmails, ...configuredEmails].map(e => e.trim()).filter(Boolean))];
+    const mergedRecipients = [...new Set([...inputEmails, ...configuredEmails].map(e => e.trim()).filter(Boolean))];
+    const allRecipients = mergedRecipients.length > 0 ? mergedRecipients : ['chris@mjhygiene.com.au'];
     const orderNumber = `NPO-${stocktakeDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
     const totalOrdered = items.filter(i => Number(i.order_qty) > 0).length;
 
@@ -152,10 +245,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: logErr.message }, { status: 500 });
     }
 
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://nupure.tmservices.cloud';
     const reportUrl = `${siteUrl}/stocktake/${log.id}`;
 
     let emailSent = false;
+    let emailError: string | null = null;
     if (allRecipients.length > 0 && emailSetting?.send_on_submit !== false) {
       const emailRes = await sendStocktakeOrderEmail(allRecipients, {
         orderNumber,
@@ -167,6 +260,7 @@ export async function POST(request: NextRequest) {
         reportUrl,
       });
       emailSent = emailRes.success;
+      emailError = emailRes.error ?? null;
       if (emailSent) {
         await admin
           .from('nupure_stocktake_logs')
@@ -179,6 +273,7 @@ export async function POST(request: NextRequest) {
       {
         data: { ...log, email_sent: emailSent },
         recipientsNotified: allRecipients,
+        emailError,
       },
       { status: 201 }
     );

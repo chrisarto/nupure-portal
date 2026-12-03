@@ -333,6 +333,20 @@ export default function StocktakePage() {
 
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <a
+            href="/api/stocktake/current-pdf"
+            style={{
+              padding: '10px 16px',
+              borderRadius: 10,
+              background: '#0284c7',
+              color: '#ffffff',
+              textDecoration: 'none',
+              fontSize: 13,
+              fontWeight: 800,
+            }}
+          >
+            ⬇ Download Order Form PDF
+          </a>
+          <a
             href={NUPURE_CHEMICAL_CHART_PDF_URL}
             target="_blank"
             rel="noopener noreferrer"
@@ -492,20 +506,36 @@ export default function StocktakePage() {
         >
           <span>{toast.text}</span>
           {toast.orderId && (
-            <Link
-              href={`/stocktake/${toast.orderId}`}
-              style={{
-                background: toast.type === 'success' ? '#15803d' : '#0f3460',
-                color: '#ffffff',
-                padding: '6px 14px',
-                borderRadius: 6,
-                textDecoration: 'none',
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-            >
-              View / Print Order Sheet →
-            </Link>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <a
+                href={`/api/stocktake/${toast.orderId}/pdf`}
+                style={{
+                  background: '#0284c7',
+                  color: '#ffffff',
+                  padding: '6px 14px',
+                  borderRadius: 6,
+                  textDecoration: 'none',
+                  fontSize: 12,
+                  fontWeight: 800,
+                }}
+              >
+                ⬇ Order Form PDF
+              </a>
+              <Link
+                href={`/stocktake/${toast.orderId}`}
+                style={{
+                  background: toast.type === 'success' ? '#15803d' : '#0f3460',
+                  color: '#ffffff',
+                  padding: '6px 14px',
+                  borderRadius: 6,
+                  textDecoration: 'none',
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                View / Print Order Sheet →
+              </Link>
+            </div>
           )}
         </div>
       )}
@@ -800,7 +830,21 @@ export default function StocktakePage() {
                       </span>
                     </td>
                     <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: 10, alignItems: 'center' }}>
+                      <div style={{ display: 'inline-flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        <a
+                          href={`/api/stocktake/${log.id}/pdf`}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: 6,
+                            background: '#0f3460',
+                            color: '#ffffff',
+                            textDecoration: 'none',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          ⬇ PDF
+                        </a>
                         <button
                           type="button"
                           disabled={resendingLogId === log.id}

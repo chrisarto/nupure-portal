@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { sendStocktakeOrderEmail } from '@/lib/email';
+import { generateStocktakeOrderPdf } from '@/lib/nupure-pdf';
 
 interface StocktakeOrderItemPayload {
   id: string;
@@ -14,6 +15,23 @@ interface StocktakeOrderItemPayload {
   par_level: number;
   current_stock: number;
   order_qty: number;
+}
+
+async function storeOrderPdfSafe(
+  admin: ReturnType<typeof createAdminClient>,
+  orderNumber: string,
+  pdfBuffer: Buffer
+): Promise<void> {
+  try {
+    await admin.storage
+      .from('documents')
+      .upload(`stocktake-orders/Nu-Pure-Stocktake-Order-${orderNumber}.pdf`, pdfBuffer, {
+        contentType: 'application/pdf',
+        upsert: true,
+      });
+  } catch (err) {
+    console.error('Non-fatal stocktake PDF storage upload error:', err);
+  }
 }
 
 export async function GET() {
@@ -144,21 +162,40 @@ export async function POST(request: NextRequest) {
           ? rowRecipients
           : configuredEmails.length > 0
             ? configuredEmails
-            : ['chris@mjhygiene.com.au'];
+            : ['chris@mjhygiene.com.au', 'shantelle@mjhygiene.com.au'];
 
+      const orderNumber = String(log.order_number);
+      const stocktakeDate = String(log.stocktake_date);
+      const conductedBy = String(log.conducted_by || 'MJ Hygiene Site Team');
+      const urgency = String(log.urgency || 'Standard Weekly Order');
+      const notes = log.notes ? String(log.notes) : '';
       const reportUrl = `${siteUrl}/stocktake/${log.id}`;
+      const pdfUrl = `${siteUrl}/api/stocktake/${log.id}/pdf`;
       const logItems: StocktakeOrderItemPayload[] = Array.isArray(log.items)
         ? (log.items as StocktakeOrderItemPayload[])
         : [];
 
+      const pdfBuffer = generateStocktakeOrderPdf({
+        orderNumber,
+        stocktakeDate,
+        conductedBy,
+        urgency,
+        recipientEmails: resolvedRecipients,
+        notes,
+        items: logItems,
+      });
+      await storeOrderPdfSafe(admin, orderNumber, pdfBuffer);
+
       const emailRes = await sendStocktakeOrderEmail(resolvedRecipients, {
-        orderNumber: String(log.order_number),
-        stocktakeDate: String(log.stocktake_date),
-        conductedBy: String(log.conducted_by || 'MJ Hygiene Site Team'),
-        urgency: String(log.urgency || 'Standard Weekly Order'),
-        notes: log.notes ? String(log.notes) : '',
+        orderNumber,
+        stocktakeDate,
+        conductedBy,
+        urgency,
+        notes,
         items: logItems,
         reportUrl,
+        pdfUrl,
+        pdfBuffer,
       });
 
       if (emailRes.success) {
@@ -221,7 +258,10 @@ export async function POST(request: NextRequest) {
       : [];
 
     const mergedRecipients = [...new Set([...inputEmails, ...configuredEmails].map(e => e.trim()).filter(Boolean))];
-    const allRecipients = mergedRecipients.length > 0 ? mergedRecipients : ['chris@mjhygiene.com.au'];
+    const allRecipients =
+      mergedRecipients.length > 0
+        ? mergedRecipients
+        : ['chris@mjhygiene.com.au', 'shantelle@mjhygiene.com.au'];
     const orderNumber = `NPO-${stocktakeDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
     const totalOrdered = items.filter(i => Number(i.order_qty) > 0).length;
 
@@ -246,6 +286,18 @@ export async function POST(request: NextRequest) {
     }
 
     const reportUrl = `${siteUrl}/stocktake/${log.id}`;
+    const pdfUrl = `${siteUrl}/api/stocktake/${log.id}/pdf`;
+
+    const pdfBuffer = generateStocktakeOrderPdf({
+      orderNumber,
+      stocktakeDate,
+      conductedBy,
+      urgency,
+      recipientEmails: allRecipients,
+      notes,
+      items,
+    });
+    await storeOrderPdfSafe(admin, orderNumber, pdfBuffer);
 
     let emailSent = false;
     let emailError: string | null = null;
@@ -258,6 +310,8 @@ export async function POST(request: NextRequest) {
         notes,
         items,
         reportUrl,
+        pdfUrl,
+        pdfBuffer,
       });
       emailSent = emailRes.success;
       emailError = emailRes.error ?? null;

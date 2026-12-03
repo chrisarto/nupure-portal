@@ -4,6 +4,16 @@ import React, { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 
+interface StocktakeOrderItem {
+  category: string;
+  item_name: string;
+  product_code?: string;
+  unit: string;
+  par_level: number;
+  current_stock: number;
+  order_qty: number;
+}
+
 interface StocktakeOrderDetail {
   id: string;
   order_number: string;
@@ -12,14 +22,7 @@ interface StocktakeOrderDetail {
   urgency: string;
   recipient_emails: string[];
   notes: string | null;
-  items: Array<{
-    category: string;
-    item_name: string;
-    unit: string;
-    par_level: number;
-    current_stock: number;
-    order_qty: number;
-  }>;
+  items: StocktakeOrderItem[];
   total_items_ordered: number;
   email_sent: boolean;
   created_at: string;
@@ -34,7 +37,7 @@ export default function StocktakeOrderDetailPage() {
     if (!params?.id) return;
     fetch(`/api/stocktake/${params.id}`)
       .then(r => r.json())
-      .then(j => setOrder(j.data ?? null))
+      .then((j: { data?: StocktakeOrderDetail | null }) => setOrder(j.data ?? null))
       .finally(() => setLoading(false));
   }, [params?.id]);
 
@@ -53,28 +56,66 @@ export default function StocktakeOrderDetailPage() {
     );
   }
 
+  const totalUnitsOrdered = (order.items ?? []).reduce(
+    (sum, item) => sum + Math.max(0, Number(item.order_qty) || 0),
+    0
+  );
+
   return (
-    <div style={{ padding: '28px 32px', maxWidth: 960, margin: '0 auto' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+    <div style={{ padding: '28px 32px', maxWidth: 980, margin: '0 auto' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
         <Link href="/stocktake" style={{ color: '#0284c7', textDecoration: 'none', fontWeight: 700, fontSize: 14 }}>
           ← Back to Stocktake &amp; Consumable Orders
         </Link>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          style={{
-            padding: '9px 18px',
-            borderRadius: 8,
-            border: 'none',
-            background: '#0f3460',
-            color: '#ffffff',
-            fontSize: 13,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          🖨️ Print / Save Order PDF
-        </button>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <a
+            href={`/api/stocktake/${order.id}/pdf`}
+            style={{
+              padding: '9px 18px',
+              borderRadius: 8,
+              background: '#0284c7',
+              color: '#ffffff',
+              textDecoration: 'none',
+              fontSize: 13,
+              fontWeight: 800,
+            }}
+          >
+            ⬇ Download Order PDF
+          </a>
+          <a
+            href={`/api/stocktake/${order.id}/pdf?inline=1`}
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              padding: '9px 16px',
+              borderRadius: 8,
+              background: '#ffffff',
+              color: '#0f3460',
+              border: '1px solid #cbd5e1',
+              textDecoration: 'none',
+              fontSize: 13,
+              fontWeight: 700,
+            }}
+          >
+            👁️ Preview PDF
+          </a>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            style={{
+              padding: '9px 18px',
+              borderRadius: 8,
+              border: 'none',
+              background: '#0f3460',
+              color: '#ffffff',
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            🖨️ Print Page
+          </button>
+        </div>
       </div>
 
       <div
@@ -122,9 +163,9 @@ export default function StocktakeOrderDetailPage() {
               <div style={{ fontSize: 15, fontWeight: 700, color: '#0f172a', marginTop: 2 }}>{order.conducted_by}</div>
             </div>
             <div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Lines Requested</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Lines &amp; Units Requested</div>
               <div style={{ fontSize: 15, fontWeight: 800, color: '#0284c7', marginTop: 2 }}>
-                {order.total_items_ordered} Consumable Line(s)
+                {order.total_items_ordered} Line(s) ({totalUnitsOrdered} Units)
               </div>
             </div>
             <div>
@@ -156,6 +197,7 @@ export default function StocktakeOrderDetailPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14, border: '1px solid #e2e8f0' }}>
             <thead>
               <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', fontSize: 11, textTransform: 'uppercase', color: '#475569' }}>
+                <th style={{ padding: '10px 14px' }}>Code</th>
                 <th style={{ padding: '10px 14px' }}>Category</th>
                 <th style={{ padding: '10px 14px' }}>Consumable Item</th>
                 <th style={{ padding: '10px 14px', textAlign: 'center' }}>Par Level</th>
@@ -172,6 +214,9 @@ export default function StocktakeOrderDetailPage() {
                     background: item.order_qty > 0 ? '#f0fdf4' : '#ffffff',
                   }}
                 >
+                  <td style={{ padding: '10px 14px', fontFamily: 'monospace', fontSize: 12, color: '#64748b' }}>
+                    {item.product_code || '—'}
+                  </td>
                   <td style={{ padding: '10px 14px', color: '#475569' }}>{item.category}</td>
                   <td style={{ padding: '10px 14px', fontWeight: 700, color: '#0f172a' }}>{item.item_name}</td>
                   <td style={{ padding: '10px 14px', textAlign: 'center', color: '#475569' }}>

@@ -359,12 +359,15 @@ export interface StocktakeOrderEmailData {
   items: Array<{
     category: string;
     item_name: string;
+    product_code?: string;
     unit: string;
     par_level: number;
     current_stock: number;
     order_qty: number;
   }>;
   reportUrl: string;
+  pdfUrl?: string;
+  pdfBuffer?: Buffer;
 }
 
 export async function sendStocktakeOrderEmail(
@@ -425,7 +428,8 @@ export async function sendStocktakeOrderEmail(
           </table>
 
           <div style="text-align:center;">
-            <a href="${data.reportUrl}" style="display:inline-block;background:#0f3460;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:700;font-size:14px;">View &amp; Print Order in Portal →</a>
+            <a href="${data.reportUrl}" style="display:inline-block;background:#0f3460;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:700;font-size:14px;margin:4px;">View &amp; Print Order in Portal →</a>
+            ${data.pdfUrl ? `<a href="${data.pdfUrl}" style="display:inline-block;background:#0284c7;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:700;font-size:14px;margin:4px;">⬇ Download Order Form PDF</a>` : ''}
           </div>
         </td></tr>
       </table>
@@ -440,6 +444,15 @@ export async function sendStocktakeOrderEmail(
       to: cleanEmails.join(', '),
       subject: `[Nu-Pure Consumable Order ${data.orderNumber}] Stocktake Requisition — ${data.stocktakeDate}`,
       html,
+      attachments: data.pdfBuffer
+        ? [
+            {
+              filename: `Nu-Pure-Stocktake-Order-${data.orderNumber}.pdf`,
+              content: data.pdfBuffer,
+              contentType: 'application/pdf',
+            },
+          ]
+        : undefined,
     });
     return { success: true };
   } catch (err) {
